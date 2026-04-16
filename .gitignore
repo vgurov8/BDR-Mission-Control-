@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment files (never commit secrets)
+**/.env
+# EXCEPTION: .env.example is committed on purpose
+
+# Build output
+**/dist/
+
+# SQLite WAL/SHM sidecar files (committed db file is OK)
+*.db-wal
+*.db-shm
+
+# OS
+.DS_Store
+Thumbs.db

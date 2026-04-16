@@ -1,0 +1,16 @@
+{
+  "name": "bdr-mission-control-pro",
+  "version": "1.0.0",
+  "description": "BDR Mission Control Pro - AE Pipeline Intelligence Platform",
+  "scripts": {
+    "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "server": "cd server && node index.js",
+    "client": "cd client && npm run dev",
+    "install:all": "npm install && cd server && npm install && cd ../client && npm install",
+    "seed": "cd server && node seed.js",
+    "backup": "git add -A && git commit -m \"auto-backup: $(date -u +%Y-%m-%dT%H:%M:%SZ)\" && git push -u origin claude/init-bdr-mission-control-ODYZM"
+  },
+  "dependencies": {
+    "concurrently": "^8.2.2"
+  }
+}

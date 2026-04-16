@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+server/node_modules/
+client/node_modules/
+
+# Environment
+server/.env
+
+# Build output
+client/dist/
+
+# SQLite WAL files (keep mission.db, exclude WAL artifacts during normal ops)
+mission.db-wal
+mission.db-shm
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
