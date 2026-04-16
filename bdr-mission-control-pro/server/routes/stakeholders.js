@@ -1,66 +1,58 @@
 const express = require('express');
 const router = express.Router();
-const { getDb } = require('../db');
+const { getPool } = require('../../lib/db');
 
-// GET /api/stakeholders?account_id=
-router.get('/', (req, res) => {
-  const db = getDb();
+router.get('/', async (req, res) => {
   const { account_id } = req.query;
   if (!account_id) return res.status(400).json({ error: 'account_id required' });
-
-  const stakeholders = db.prepare(`
-    SELECT * FROM stakeholders WHERE account_id = ?
-    ORDER BY hierarchy_level ASC, name ASC
-  `).all(account_id);
-  res.json(stakeholders);
+  try {
+    const { rows } = await getPool().query(
+      'SELECT * FROM stakeholders WHERE account_id=$1 ORDER BY hierarchy_level, name', [account_id]
+    );
+    res.json(rows);
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// GET /api/stakeholders/:id
-router.get('/:id', (req, res) => {
-  const db = getDb();
-  const sh = db.prepare('SELECT * FROM stakeholders WHERE id = ?').get(req.params.id);
-  if (!sh) return res.status(404).json({ error: 'Stakeholder not found' });
-  res.json(sh);
+router.get('/:id', async (req, res) => {
+  try {
+    const { rows } = await getPool().query('SELECT * FROM stakeholders WHERE id=$1', [req.params.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'Stakeholder not found' });
+    res.json(rows[0]);
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// POST /api/stakeholders
-router.post('/', (req, res) => {
-  const db = getDb();
+router.post('/', async (req, res) => {
   const { account_id, name, title, hierarchy_level, status, email, linkedin_url, notes } = req.body;
   if (!account_id || !name) return res.status(400).json({ error: 'account_id and name required' });
-
-  const result = db.prepare(`
-    INSERT INTO stakeholders (account_id, name, title, hierarchy_level, status, email, linkedin_url, notes)
-    VALUES (@account_id, @name, @title, @hierarchy_level, @status, @email, @linkedin_url, @notes)
-  `).run({ account_id, name, title, hierarchy_level: hierarchy_level || 3, status: status || 'UNKNOWN', email, linkedin_url, notes });
-
-  const sh = db.prepare('SELECT * FROM stakeholders WHERE id = ?').get(result.lastInsertRowid);
-  res.status(201).json(sh);
+  try {
+    const { rows } = await getPool().query(
+      `INSERT INTO stakeholders (account_id,name,title,hierarchy_level,status,email,linkedin_url,notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [account_id, name, title, hierarchy_level||3, status||'UNKNOWN', email||null, linkedin_url||null, notes]
+    );
+    res.status(201).json(rows[0]);
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// PATCH /api/stakeholders/:id
-router.patch('/:id', (req, res) => {
-  const db = getDb();
+router.patch('/:id', async (req, res) => {
   const allowed = ['name','title','hierarchy_level','status','email','linkedin_url','notes'];
-  const updates = Object.entries(req.body)
-    .filter(([k]) => allowed.includes(k))
-    .map(([k]) => `${k} = @${k}`)
-    .join(', ');
-
-  if (!updates) return res.status(400).json({ error: 'No valid fields to update' });
-
-  db.prepare(`UPDATE stakeholders SET ${updates}, updated_at = datetime('now') WHERE id = @id`)
-    .run({ ...req.body, id: req.params.id });
-
-  const sh = db.prepare('SELECT * FROM stakeholders WHERE id = ?').get(req.params.id);
-  res.json(sh);
+  const fields = Object.keys(req.body).filter(k => allowed.includes(k));
+  if (!fields.length) return res.status(400).json({ error: 'No valid fields' });
+  const set = fields.map((f, i) => `${f} = $${i+1}`).join(', ');
+  const vals = [...fields.map(f => req.body[f] ?? null), req.params.id];
+  try {
+    const { rows } = await getPool().query(
+      `UPDATE stakeholders SET ${set}, updated_at=NOW() WHERE id=$${vals.length} RETURNING *`, vals
+    );
+    res.json(rows[0]);
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// DELETE /api/stakeholders/:id
-router.delete('/:id', (req, res) => {
-  const db = getDb();
-  db.prepare('DELETE FROM stakeholders WHERE id = ?').run(req.params.id);
-  res.json({ success: true });
+router.delete('/:id', async (req, res) => {
+  try {
+    await getPool().query('DELETE FROM stakeholders WHERE id=$1', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 module.exports = router;

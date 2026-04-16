@@ -6,11 +6,12 @@
     "dev": "concurrently \"npm run server\" \"npm run client\"",
     "server": "cd server && node index.js",
     "client": "cd client && npm run dev",
+    "build": "cd client && npm install && npm run build",
     "install:all": "npm install && cd server && npm install && cd ../client && npm install",
-    "seed": "cd server && node seed.js",
-    "backup": "git add -A && git commit -m \"auto-backup: $(date -u +%Y-%m-%dT%H:%M:%SZ)\" && git push -u origin claude/init-bdr-mission-control-ODYZM"
+    "backup": "git add -A && git commit -m \"auto-backup: $(date -u +%Y-%m-%dT%H:%M:%SZ)\" && git push -u origin main"
   },
   "dependencies": {
-    "concurrently": "^8.2.2"
+    "concurrently": "^8.2.2",
+    "pg": "^8.11.3"
   }
 }

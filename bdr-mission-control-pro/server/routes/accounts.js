@@ -1,86 +1,75 @@
 const express = require('express');
 const router = express.Router();
-const { getDb, withTransaction } = require('../db');
+const { getPool } = require('../../lib/db');
 
-// GET /api/accounts?ae_id=&page=&limit=&status=&search=
-router.get('/', (req, res) => {
-  const db = getDb();
-  const { ae_id, page = 1, limit = 50, status, search } = req.query;
+router.get('/', async (req, res) => {
+  const { ae_id, page = 1, limit = 25, status, search } = req.query;
   const offset = (parseInt(page) - 1) * parseInt(limit);
+  const conditions = [], params = [];
 
-  const conditions = [];
-  const params = {};
-
-  if (ae_id) { conditions.push('ae_id = @ae_id'); params.ae_id = ae_id; }
-  if (status) { conditions.push('status = @status'); params.status = status; }
-  if (search) { conditions.push('name LIKE @search'); params.search = `%${search}%`; }
+  if (ae_id)  { params.push(ae_id);         conditions.push(`ae_id = $${params.length}`); }
+  if (status) { params.push(status);         conditions.push(`status = $${params.length}`); }
+  if (search) { params.push(`%${search}%`);  conditions.push(`name ILIKE $${params.length}`); }
 
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-
-  const total = db.prepare(`SELECT COUNT(*) as cnt FROM accounts ${where}`).get(params).cnt;
-  const accounts = db.prepare(`
-    SELECT * FROM accounts ${where}
-    ORDER BY
-      CASE WHEN priority = 'HIGH' THEN 1 WHEN priority = 'MEDIUM' THEN 2 ELSE 3 END,
-      CASE WHEN next_step_date < date('now') AND next_step_date IS NOT NULL THEN 0 ELSE 1 END,
-      next_step_date ASC
-    LIMIT @limit OFFSET @offset
-  `).all({ ...params, limit: parseInt(limit), offset });
-
-  res.json({ accounts, total, page: parseInt(page), limit: parseInt(limit) });
+  try {
+    const countRes = await getPool().query(`SELECT COUNT(*)::int AS cnt FROM accounts ${where}`, params);
+    params.push(parseInt(limit)); params.push(offset);
+    const { rows } = await getPool().query(`
+      SELECT * FROM accounts ${where}
+      ORDER BY
+        CASE WHEN priority='HIGH' THEN 1 WHEN priority='MEDIUM' THEN 2 ELSE 3 END,
+        CASE WHEN next_step_date < CURRENT_DATE AND next_step_date IS NOT NULL THEN 0 ELSE 1 END,
+        next_step_date ASC NULLS LAST
+      LIMIT $${params.length-1} OFFSET $${params.length}
+    `, params);
+    res.json({ accounts: rows, total: countRes.rows[0].cnt, page: parseInt(page), limit: parseInt(limit) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// GET /api/accounts/:id — single account with stakeholders
-router.get('/:id', (req, res) => {
-  const db = getDb();
-  const account = db.prepare('SELECT * FROM accounts WHERE id = ?').get(req.params.id);
-  if (!account) return res.status(404).json({ error: 'Account not found' });
-
-  const stakeholders = db.prepare(`
-    SELECT * FROM stakeholders WHERE account_id = ?
-    ORDER BY hierarchy_level ASC, name ASC
-  `).all(req.params.id);
-
-  res.json({ ...account, stakeholders });
+router.get('/:id', async (req, res) => {
+  try {
+    const accRes = await getPool().query('SELECT * FROM accounts WHERE id = $1', [req.params.id]);
+    if (!accRes.rows[0]) return res.status(404).json({ error: 'Account not found' });
+    const shRes = await getPool().query(
+      'SELECT * FROM stakeholders WHERE account_id = $1 ORDER BY hierarchy_level, name', [req.params.id]
+    );
+    res.json({ ...accRes.rows[0], stakeholders: shRes.rows });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// POST /api/accounts — create account
-router.post('/', (req, res) => {
-  const db = getDb();
+router.post('/', async (req, res) => {
   const { ae_id, name, macro_goal, priority, status, next_step, next_step_date, notes } = req.body;
   if (!ae_id || !name) return res.status(400).json({ error: 'ae_id and name required' });
-
-  const insert = db.prepare(`
-    INSERT INTO accounts (ae_id, name, macro_goal, priority, status, next_step, next_step_date, notes)
-    VALUES (@ae_id, @name, @macro_goal, @priority, @status, @next_step, @next_step_date, @notes)
-  `);
-  const result = insert.run({ ae_id, name, macro_goal, priority: priority || 'MEDIUM', status: status || 'ACTIVE', next_step, next_step_date, notes });
-  const account = db.prepare('SELECT * FROM accounts WHERE id = ?').get(result.lastInsertRowid);
-  res.status(201).json(account);
+  try {
+    const { rows } = await getPool().query(
+      `INSERT INTO accounts (ae_id,name,macro_goal,priority,status,next_step,next_step_date,notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [ae_id, name, macro_goal, priority||'MEDIUM', status||'ACTIVE', next_step, next_step_date||null, notes]
+    );
+    res.status(201).json(rows[0]);
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// PATCH /api/accounts/:id — partial update with timestamp
-router.patch('/:id', (req, res) => {
-  const db = getDb();
+router.patch('/:id', async (req, res) => {
   const allowed = ['name','macro_goal','priority','status','next_step','next_step_date','notes'];
-  const updates = Object.entries(req.body)
-    .filter(([k]) => allowed.includes(k))
-    .map(([k]) => `${k} = @${k}`)
-    .join(', ');
-
-  if (!updates) return res.status(400).json({ error: 'No valid fields to update' });
-
-  const stmt = db.prepare(`UPDATE accounts SET ${updates}, updated_at = datetime('now') WHERE id = @id`);
-  stmt.run({ ...req.body, id: req.params.id });
-  const account = db.prepare('SELECT * FROM accounts WHERE id = ?').get(req.params.id);
-  res.json(account);
+  const fields = Object.keys(req.body).filter(k => allowed.includes(k));
+  if (!fields.length) return res.status(400).json({ error: 'No valid fields' });
+  const set = fields.map((f, i) => `${f} = $${i+1}`).join(', ');
+  const vals = [...fields.map(f => req.body[f] ?? null), req.params.id];
+  try {
+    const { rows } = await getPool().query(
+      `UPDATE accounts SET ${set}, updated_at=NOW() WHERE id=$${vals.length} RETURNING *`, vals
+    );
+    res.json(rows[0]);
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// DELETE /api/accounts/:id
-router.delete('/:id', (req, res) => {
-  const db = getDb();
-  db.prepare('DELETE FROM accounts WHERE id = ?').run(req.params.id);
-  res.json({ success: true });
+router.delete('/:id', async (req, res) => {
+  try {
+    await getPool().query('DELETE FROM accounts WHERE id=$1', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 module.exports = router;
